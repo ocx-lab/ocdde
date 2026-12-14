@@ -1,0 +1,177 @@
+"""Command-line entry point for ocdde."""
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+
+from . import analysis
+from .affinity import predict_affinity
+from .api import LEGACY_TASKS, run
+from .prediction import DDE, TASKS
+
+
+def _encode(value):
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(f"Unhandled value type {type(value).__name__}")
+
+
+def _list(tasks):
+    for name, description in tasks.items():
+        print(f"{name:25} {description.splitlines()[0]}")
+
+
+def _fields(args):
+    if args.mode == "predict":
+        flags = args.seq or args.ligand or args.variant
+        if args.input is not None and flags:
+            raise ValueError("Provide either a JSON request or sequence flags")
+        if args.input is None:
+            data = {}
+            if args.task == "target_screening":
+                data["sequences"] = args.seq
+            elif args.task == "conformational_response":
+                if len(args.seq) != 2:
+                    raise ValueError("Supply --seq twice, first A and then B")
+                data["seq_a"], data["seq_b"] = args.seq
+            else:
+                if len(args.seq) != 1:
+                    raise ValueError("Supply one --seq")
+                data["seq"] = args.seq[0]
+            if args.ligand:
+                if args.task == "affinity":
+                    data["ligands"] = args.ligand
+                elif len(args.ligand) == 1:
+                    data["ligand"] = args.ligand[0]
+                else:
+                    raise ValueError("Supply one ligand")
+            if args.variant:
+                data["variants"] = args.variant
+            return data
+    values = json.loads(
+        sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
+    )
+    if not isinstance(values, dict):
+        raise ValueError("Expected a JSON object")
+    return values
+
+
+def _run(mode, argv):
+    tasks = {"predict": TASKS, "analysis": analysis.TASKS, "run": LEGACY_TASKS}[mode]
+    if argv == ["--list"]:
+        return _list(tasks)
+    parser = argparse.ArgumentParser(prog=f"ocdde {mode}")
+    parser.set_defaults(mode=mode)
+    parser.add_argument(
+        "task", choices=sorted(tasks.keys() | TASKS.keys() if mode == "run" else tasks)
+    )
+    parser.add_argument(
+        "input",
+        nargs="?" if mode == "predict" else None,
+        help="Input JSON object, or - for standard input",
+    )
+    if mode == "predict":
+        parser.add_argument(
+            "--seq", action="append", default=[], help="Sequence, repeat for a panel or comparison"
+        )
+        parser.add_argument(
+            "--ligand", action="append", default=[], help="SMILES, repeat for affinity"
+        )
+        parser.add_argument(
+            "--variant",
+            action="append",
+            default=[],
+            help="Full sequence or substitutions, repeat for a panel",
+        )
+    if mode != "analysis":
+        parser.add_argument("--checkpoint", "--ckpt", type=Path)
+        parser.add_argument("--device", default="cuda")
+        parser.add_argument("--num-samples", type=int)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args(argv)
+    try:
+        values = _fields(args)
+        if mode == "analysis":
+            result = analysis.run(args.task, seed=args.seed, **values)
+        else:
+            options = dict(
+                checkpoint=args.checkpoint,
+                device=args.device,
+                num_samples=args.num_samples,
+                seed=args.seed,
+            )
+            if mode == "predict":
+                result = DDE(**options).predict(args.task, **values)
+            else:
+                result = run(args.task, **options, **values)
+        print(json.dumps(result, allow_nan=False, default=_encode))
+    except (ValueError, TypeError, KeyError, OSError, ImportError, RuntimeError) as exc:
+        parser.error(str(exc))
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ["--list"]:
+        return _list(TASKS)
+    if argv and argv[0] in ("predict", "analysis", "run"):
+        return _run(argv[0], argv[1:])
+    if not argv or argv[0] in ("--help", "-h"):
+        print(
+            "ocdde predict TASK [request.json | - | --seq SEQ ...] [options]\n"
+            "ocdde analysis TASK request.json|- [--seed SEED]\n"
+            "ocdde run TASK request.json|- [options]  (compatibility)\n"
+            "Use ocdde --list or ocdde analysis --list to see tasks.\n"
+            "Use ocdde predict --help for prediction options."
+        )
+        return
+    parser = argparse.ArgumentParser(
+        prog="ocdde",
+        epilog="Use ocdde --list for all tasks and ocdde run --help for JSON inputs.",
+        description="Rank related ligands on one protein. A lone ligand yields geometry only.",
+    )
+    parser.add_argument("--sequence", "--seq", required=True, help="Protein sequence")
+    parser.add_argument(
+        "--ligand",
+        "--smiles",
+        action="append",
+        required=True,
+        help="SMILES. Repeat for a relative affinity ranking",
+    )
+    parser.add_argument(
+        "--checkpoint", "--ckpt", type=Path, required=True, help="Local OC2 weights"
+    )
+    parser.add_argument(
+        "--num-samples", type=int, default=1000, help="Frames per ligand (default 1000)"
+    )
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", default="cuda", help="cpu, cuda or cuda:N")
+    args = parser.parse_args(argv)
+    try:
+        results = predict_affinity(
+            args.sequence,
+            args.ligand,
+            checkpoint=args.checkpoint,
+            device=args.device,
+            num_samples=args.num_samples,
+            seed=args.seed,
+        )
+    except (ValueError, ImportError, OSError, RuntimeError) as exc:
+        parser.error(str(exc))
+    report = {
+        "mode": "relative_potency" if len(results) > 1 else "geometry_only",
+        "num_samples": args.num_samples,
+        "seed": args.seed,
+        "results": [asdict(result) for result in results],
+    }
+    print(json.dumps(report, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,197 @@
+# Prediction reference
+
+Pass these fields as method arguments on a `DDE` instance, as keyword
+arguments to `ocdde.predict(task, **fields)`, or as a JSON object to
+`ocdde predict TASK request.json`. Python results contain NumPy arrays.
+The CLI serializes arrays as lists and missing values as `null`.
+
+## Inputs and defaults
+
+- Use standard one-letter residues. Positions start at one. A ligand is a
+  SMILES string. Give explicit stereochemistry when known.
+- `variants` accepts a single string, a list, or a mapping from names to
+  strings. Use full variant sequences for insertions and deletions.
+  Substitutions use the original residue, one-based index and replacement,
+  such as `A2G`. Separate multiple substitutions in one variant with commas.
+  For example, `{"seq":"GAGGAG","variants":{"one":"A2G","two":"A2G,A5G"}}`.
+  All edits refer to the supplied parent. Omit the parent from the panel.
+- Set `checkpoint` or `OCDDE_CHECKPOINT` once, or pass an already loaded
+  `model`. The CLI accepts `--checkpoint`, `--num-samples`, `--seed` and
+  `--device`. Defaults are 30 attempts per ensemble, 1000 per ligand for
+  affinity, seed 42 and device `cuda`. Use `cpu` for CPU inference.
+- A request has one seed. Each sequence and ligand combination has its
+  own repeatable stream, independent of panel order. Affinity uses the
+  canonical parent ligand to derive the stream.
+- The geometry filter requires a valid bond fraction of at least 0.99 and
+  reconstruction loss at most 0.0005. Each requested spread must retain at
+  least one frame. Increase the number of attempts if filtering removes
+  a spread. Distances are in Å.
+
+## Relative scores
+
+### affinity(seq, ligands)
+
+Supply related SMILES in `ligands`, or one SMILES as `ligand`. Results stay
+in input order. Each row in `results` includes `smiles`, `mean_matched_contact`,
+`mean_clearance`, `relative_score` and `rank`. Higher scores rank first.
+Ties share the minimum rank. A single ligand returns `mode="geometry_only"`
+and null score and rank. Use at least two distinct parents for
+`mode="relative_potency"`. Changing the panel changes the shared reference.
+See the [scoring definition](../README.md#affinity-scoring).
+
+### stability(seq, variants)
+
+Sample the parent once and reuse its weighted native contacts and eight
+state boundaries for all variants. Missing contacts retain their weight
+in the denominator. Insertions incur a length correction. The parent needs
+at least two frames and a contact between nonadjacent residues.
+
+Equal-length sequences use fixed positions, including repeated residues.
+At a substitution, only shared backbone atoms and Cβ can retain contacts.
+Unchanged residues retain their full heavy-atom correspondence. When the
+length changes, OCDDE aligns identical sequence blocks. Repeats can make
+the placement of an insertion or deletion ambiguous.
+
+Each row in `results` identifies the `variant` and includes `score`, `rank`,
+`mean_reference_q`, `mean_variant_q`, `edges` and `shift`. Higher scores rank
+as more stable. Variant and kinase rankings use average ranks for ties.
+
+### binding_response(seq, variants, ligand)
+
+Use matching residue positions and equal sequence lengths of at least six.
+The default `reference_nearest_ca` method is exploratory. A reference frame
+supports contact when at least two distinct residues have a heavy atom
+within 4.5 Å of a parent ligand heavy atom. Counterions are excluded.
+OCDDE selects the six Cα sites with the smallest mean distance to the
+ligand across these frames. At least half of all reference frames, with
+a minimum of two, must support contact with at least two of those six
+sites. Otherwise the call stops before sampling variants.
+
+`pocket_support` reports the number and fraction of supporting frames,
+the total and required frame counts and the contact criteria. These are
+geometric checks with no calibration to binding probability. Inspect the
+returned one-based `pairs`. The pairing maximizes total mean Cα span.
+Passing three established pairs with `pairs=[[...], ...]` selects
+`specified_pairs`, skips automatic selection and returns null for
+`pocket_support`.
+
+All reference frames contribute to the mean spans and lower-quartile
+distance thresholds. The same positions and thresholds apply to all
+variants. Three strict below-threshold indicators give eight states.
+Each row reports both occupancies, `thresholds`, per-state `shift` and its
+negative mean as `score`. Results use descending scores. Interpret this as
+a relative structural response. Its sign alone cannot establish a change
+in affinity, resistance or free energy.
+
+### target_screening(sequences, ligand)
+
+Use a list of kinase sequences or a mapping of target names to sequences.
+OCDDE samples each target with the supplied ligand, ATP and ADP. KinCoRe
+provides the three structural indicators. Each condition uses its own
+panel-wide upper quartile for APE10_DFG4. A missing distance leaves that
+indicator off. The score compares the smoothed occupancy of the Type II
+state (Spine-out, Saltbr-in and distance at or below the cutoff) with an
+equal ATP/ADP reference. The output contains `thresholds`, ranked
+`results` with target, score and rank, and `frame_counts[condition][target]`
+for `inhibitor`, `atp` and `adp`. Each entry reports `total`, `valid`,
+`skipped` and `with_distance` counts. Use multiple targets for a ranking.
+
+OCDDE excludes `Spine-none` and `Saltbr-none` from both distance quartiles
+and occupancies. `Saltbr-na` is a valid label with the salt bridge bit off.
+Set `min_valid_frames` to require more than the default of one valid frame
+per target and condition. If a target falls short, processing stops before
+the next target. The error identifies the target, condition and counts.
+One valid frame is the computational minimum. Check sampling stability
+before interpreting a rank.
+
+## Structures and residue profiles
+
+### docking(seq, ligand)
+
+The sampler cycles through static and low spreads. After geometry filtering,
+OCDDE aligns each receptor to the first retained frame and clusters the
+ligand heavy atoms. It selects up to `count` representatives (default 5).
+Each item in `complexes` contains the zero-based retained frame `index` and
+`pdb` text for that same protein and ligand, chains A and B. The matching
+`ligand_sdf` record uses the aligned chain B coordinates and the input
+molecular graph. Use the SDF for downstream chemistry. PDB readers differ
+in how they handle repeated CONECT entries and formal charges. Order follows
+the retained frames. No confidence ranking is implied. Full frames are
+spooled to a temporary file during selection and removed when the call finishes.
+
+```python
+from pathlib import Path
+
+result = engine.docking("GAGGAG", "CCO", count=2)
+for item in result["complexes"]:
+    Path(f"complex_{item['index']}.pdb").write_text(item["pdb"])
+    Path(f"ligand_{item['index']}.sdf").write_text(item["ligand_sdf"])
+```
+
+### pockets(seq)
+
+OCDDE samples the apo receptor and four fixed probes on the static spread.
+Each frame must have a valid bond fraction above 0.99. The apo ensemble
+needs at least two retained frames. Each residue receives a smooth contact
+value based on its closest heavy-atom surface gap for each probe and frame.
+The `mean_probe_contact` score averages frames within each probe and then
+weights probes equally. Higher values mean more frequent or closer contacts.
+The scores are exploratory and have no probability calibration.
+
+Results include `positions`, `scores`, `by_probe`, `probe_frames`, bond and
+geminal `response` and apo `packing`. To apply a separately trained classifier
+with a cavity graph, use the [pocket analysis](tasks.md#pockets).
+
+### dimensions(seq)
+
+For a disordered protein, the three spreads of the IDP preset have equal
+mass after geometry filtering. Return `frames`, mean, root-mean-square and
+standard error of Cα radius of gyration (`mean_rg`, `rms_rg`, `se_rg`), plus
+bin centres `r` and the area-normalized Cα pair distribution `pr`. Use at least
+two residues. Both size tasks default to 220 one-Å bins, with overflow
+included in the last bin.
+
+### conformational_response(seq_a, seq_b)
+
+Compare related folded proteins with the low spread and geometry filtering.
+Use all Cα positions for each chain's size and pair distribution. Results give
+`mean_rg_a`, `mean_rg_b`, `delta_rg`, `r` and `delta_pr`. Differences are B
+minus A. Use [pair_shift](tasks.md#saxs_shift) on heavy atoms for the separate
+all-heavy-atom comparison.
+
+The `emd` value is the mean optimally matched, rotation-aligned RMSD. Equal
+lengths use position-wise correspondence. Different lengths use identical
+sequence blocks. Repeats can make this correspondence ambiguous. The output
+reports `matched_sites` and `emd_frames`. If fewer than three sites match,
+`emd` is null. If frame counts differ, a seeded subset of the larger ensemble
+matches the smaller count without replacement.
+
+### flexibility(seq)
+
+Protein uses Cα and the low spread. RNA uses C1′ and the medium-high spread.
+A sequence containing U defaults to RNA. Set `polymer="rna"` for RNA made
+only of A, C and G. At least three residues and two frames are needed.
+OCDDE estimates an invariant core and fits frames on it. Results include
+`site`, one-based `core` positions, `rmsf` for each residue, `mean_rmsf` and
+`median_core_rmsd`.
+
+### kinase_conformation(seq)
+
+Sample the kinase on the static spread. Return `frames`, state `counts` and
+`occupancies` for eight named states and `unassigned`. All frames contribute
+to the denominator. A missing or invalid annotation raises an error.
+
+## Kinase setup
+
+Install the official KinCoRe standalone 3 distribution with its HMMs and
+Python dependencies and put HMMER's `hmmsearch` on PATH. Use a trusted
+installation path without spaces or shell characters. Set
+`OCDDE_KINCORE` to its directory or `kinase_state.py`, or put that script
+on PATH. Set `OCDDE_KINCORE_PYTHON` if the tool uses a different Python
+environment. Choose a complete kinase domain that the tool can annotate.
+
+Both kinase predictions call the tool on chain A of each frame in a
+temporary directory. The tool must emit one `Labels` line per frame and
+a matching `Distances` line for each usable screening frame. Temporary files
+are removed after each frame. To work with existing annotations directly,
+use [kinase_states](tasks.md#kinase_states) or [reverse_screen](tasks.md#reverse_screen).
