@@ -9,6 +9,11 @@ samples and computes the requested scores or rankings. Both run locally.
 Use `ocdde.analysis` to work directly with existing coordinates, features or
 annotations without loading OC2 or its weights.
 
+For CPU or CUDA inference, follow the quick start below. For NPU inference
+with FlagOS, use [ocdde_npu](https://github.com/ocx-lab/ocdde_npu).
+Both repositories install the `ocdde` package, so use separate Python
+environments if you need both.
+
 ## Quick start
 
 Use Python 3.10+ and [PyTorch](https://pytorch.org/get-started/locally/) 2.6+
