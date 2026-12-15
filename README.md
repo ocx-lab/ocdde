@@ -18,36 +18,58 @@ environments if you need both.
 
 ## Quick start
 
-Use Python 3.10+ and [PyTorch](https://pytorch.org/get-started/locally/) 2.6+
-(2.10 recommended). Predictions require the current OpenComplex2 API,
-including `parse_spread`, `Protein.residue_names`, `RNA.residue_names`,
-`Ligand.heavy_atom_names` and `Prediction.sampling_options`.
-Use the two checkouts together when testing
-local changes. A version number alone cannot identify the exact source build.
+### Install the release pair
 
-With adjacent checkouts, run `python -m pip install '../OpenComplex2[ligands]' '.[sampler]'`.
-Alternatively, install the sampler from GitHub with Git installed.
+[OCDDE v0.1.0](https://github.com/ocx-lab/ocdde/releases/tag/v0.1.0) uses
+[OpenComplex2 v2.5.0](https://github.com/ocx-lab/OpenComplex2/releases/tag/v2.5.0)
+for predictions. Use Git and a fresh Python 3.10+ environment with
+[PyTorch](https://pytorch.org/get-started/locally/) 2.6+ (2.10 recommended).
+For [offline analysis](#analysis-without-a-sampler), skip the sampler and weights.
 
 ```sh
-python -m pip install 'opencomplex2[ligands] @ git+https://github.com/ocx-lab/OpenComplex2.git@main' '.[sampler]'
-```
-
-Download the same `oc2_params.pt` used by OpenComplex2 from
-[`ocxlabs/OpenComplex2`](https://huggingface.co/ocxlabs/OpenComplex2)
-in a browser or with the Hugging Face CLI. Set the path once per session.
-
-```sh
-hf download ocxlabs/OpenComplex2 oc2_params.pt --local-dir .
-export OC2_CHECKPOINT="$PWD/oc2_params.pt"
+python -m pip install \
+  'opencomplex2[ligands] @ git+https://github.com/ocx-lab/OpenComplex2.git@v2.5.0' \
+  'ocdde[sampler] @ git+https://github.com/ocx-lab/ocdde.git@v0.1.0'
 ocdde --list
-ocdde predict affinity --seq GAG --ligand CCO --ligand CCCO --device cpu --num-samples 2
 ```
 
+### Download the weights
+
+If you already have the OpenComplex2 v2.5 checkpoint, reuse it by setting
+`OC2_CHECKPOINT` to its absolute path and skip the download.
+
+Sign in to [`ocxlabs/OpenComplex2`](https://huggingface.co/ocxlabs/OpenComplex2)
+in a browser and accept the access conditions. Approval is automatic. Download
+`oc2_params.pt` from **Files and versions** into the current directory, or run
+the following commands with a read token from the same account.
+
+```sh
+python -m pip install -U huggingface_hub
+hf auth login
+hf download ocxlabs/OpenComplex2 oc2_params.pt --revision f2da44a0d68508f808a2ff93343a5b39c95e4597 --local-dir .
+```
+
+If you get HTTP 401, check that `hf auth whoami` shows the account that accepted
+the conditions and that its token can read this gated model.
+Run `sha256sum oc2_params.pt` (Linux) or `shasum -a 256 oc2_params.pt` (macOS).
 The expected SHA-256 is
 `6ab328216647e38d1370e3d73d7997d3f481657de6a3220a5f9388a1a1f087a3`.
+
+From the directory containing the checkpoint, set the path once per shell session.
+
+```sh
+export OC2_CHECKPOINT="$PWD/oc2_params.pt"
+```
+
 DDE passes an explicit checkpoint or `OCDDE_CHECKPOINT` to OC2. Otherwise
 OC2 checks `OC2_CHECKPOINT` and then `oc2_params.pt` in its package.
 Passing a loaded model skips checkpoint lookup.
+
+### Run a prediction
+
+```sh
+ocdde predict affinity --seq GAG --ligand CCO --ligand CCCO --device cpu --num-samples 2
+```
 
 The short examples use synthetic inputs to check the interface. Two draws
 are insufficient for a reliable ranking. Check sensitivity to the sample
@@ -164,7 +186,12 @@ printf '%s\n' '{"seq":"GAGGAG","ligand":"CCO","count":2}' | ocdde predict dockin
 
 ## Analysis without a sampler
 
-For precomputed inputs, install `python -m pip install .`.
+For precomputed inputs, install OCDDE alone with Git and Python 3.10+.
+
+```sh
+python -m pip install 'ocdde @ git+https://github.com/ocx-lab/ocdde.git@v0.1.0'
+```
+
 Use `ocdde analysis --list` to see the 24 offline analyses. They cover
 reference recovery, landscape comparisons, ontology statistics, classifier
 features and other numerical readouts. No model or checkpoint is needed.
@@ -216,6 +243,11 @@ Scoring uses the sampler's unrounded coordinates and heavy-atom order.
 RDKit assigns atom types from the supplied molecular graph.
 
 ## Test
+
+For development with adjacent source checkouts, run
+`python -m pip install '../OpenComplex2[ligands]' '.[test,sampler]'` from the
+OCDDE repository root. Local builds need `parse_spread`, `Protein.residue_names`,
+`RNA.residue_names`, `Ligand.heavy_atom_names` and `Prediction.sampling_options`.
 
 The offline tests use synthetic inputs and require no checkpoint or sampler.
 
