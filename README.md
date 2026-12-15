@@ -1,22 +1,46 @@
 # OCDDE
 
-Predict relative responses from a sequence, ligand SMILES or a set of variants.
-OCDDE uses OpenComplex locally to sample structures, applies the filters for
-each task and computes the requested readout. Use `ocdde.analysis` to work
-directly with existing coordinates, features or annotations.
+**OCDDE (DDE)** is a task harness for the
+[OpenComplex2 (OC2)](https://github.com/ocx-lab/OpenComplex2) foundation model.
+Give DDE a sequence, ligand SMILES or a set of variants. DDE prepares the
+conditions for each task, requests structural samples from OC2, filters the
+samples and computes the requested scores or rankings. Both run locally.
+
+Use `ocdde.analysis` to work directly with existing coordinates, features or
+annotations without loading OC2 or its weights.
 
 ## Quick start
 
-Use Python 3.10 or newer. Install Git and PyTorch 2.10 or newer for your
-device, then run the following from the repository root. Set the path to
-your local weights once per session.
+Use Python 3.10+ and [PyTorch](https://pytorch.org/get-started/locally/) 2.6+
+(2.10 recommended). Predictions require the current OpenComplex2 API,
+including `parse_spread`, `Protein.residue_names`, `RNA.residue_names`,
+`Ligand.heavy_atom_names` and `Prediction.sampling_options`.
+Use the two checkouts together when testing
+local changes. A version number alone cannot identify the exact source build.
+
+With adjacent checkouts, run `python -m pip install '../OpenComplex2[ligands]' '.[sampler]'`.
+Alternatively, install the sampler from GitHub with Git installed.
 
 ```sh
-python -m pip install '.[sampler]'
-export OCDDE_CHECKPOINT="$PWD/oc2_params.pt"
+python -m pip install 'opencomplex2[ligands] @ git+https://github.com/ocx-lab/OpenComplex2.git@main' '.[sampler]'
+```
+
+Download the same `oc2_params.pt` used by OpenComplex2 from
+[`ocxlabs/OpenComplex2`](https://huggingface.co/ocxlabs/OpenComplex2)
+in a browser or with the Hugging Face CLI. Set the path once per session.
+
+```sh
+hf download ocxlabs/OpenComplex2 oc2_params.pt --local-dir .
+export OC2_CHECKPOINT="$PWD/oc2_params.pt"
 ocdde --list
 ocdde predict affinity --seq GAG --ligand CCO --ligand CCCO --device cpu --num-samples 2
 ```
+
+The expected SHA-256 is
+`6ab328216647e38d1370e3d73d7997d3f481657de6a3220a5f9388a1a1f087a3`.
+DDE passes an explicit checkpoint or `OCDDE_CHECKPOINT` to OC2. Otherwise
+OC2 checks `OC2_CHECKPOINT` and then `oc2_params.pt` in its package.
+Passing a loaded model skips checkpoint lookup.
 
 The short examples use synthetic inputs to check the interface. Two draws
 are insufficient for a reliable ranking. Check sensitivity to the sample
@@ -42,11 +66,41 @@ shift = engine.ligand_response("GAGGAG", "CCO")
 
 The first prediction loads the model. Subsequent calls on the same engine
 reuse it. You can also pass `DDE(checkpoint="...")` or `DDE(model=model)`.
+If you already use OC2, pass the loaded foundation model directly to the harness.
+
+```python
+import opencomplex2 as ocsampler
+from ocdde import DDE
+
+model = ocsampler.load_model("oc2_params.pt", device="cpu", compile=False)
+engine = DDE(model=model, num_samples=6)
+report = engine.predict("affinity", seq="GAG", ligands=["CCO", "CCCO"], include_metadata=True)
+```
+
+An injected model must expose `sp_size=1`. Its default sampling call
+accepts `target`, `num_samples`, `seed` and `spread`. Tasks that adjust self-conditioning
+also require support for the `options` keyword.
+If you wrap the sampler, forward each prediction's original index, seed,
+spread, grid size and `sampling_options` to preserve its
+[replay settings](docs/ensembles.md#replaying-a-representative).
 For a single call, use `dde.predict("dimensions", seq="GAGGAG", device="cpu")`.
-The sampler extra includes scikit-learn for clustering and installs the
-[tested OpenComplex2 dev revision](https://github.com/ocx-lab/OpenComplex2/tree/8a02bded6c9d77f49813acc5f86f8ea385a02ca0).
-The adapter uses `import opencomplex as ocsampler` and supports the
-`opencomplex2` name of that revision. The package ships code only.
+The adapter imports `opencomplex2` as `ocsampler`. Every frame must report
+its spread. Keep the exact
+source revisions or wheel digests of both packages for replay.
+
+Use the [execution settings](docs/predictions.md#execution-settings) to limit
+attention memory without writing a sampler wrapper. To include package
+fingerprints and per-request settings, use `engine.predict(..., include_metadata=True)`
+or `ocdde predict ... --include-metadata`. Use each request's
+[condition and input index](docs/predictions.md#run-metadata) to match it to
+the original panel. Direct task methods keep their usual return fields.
+
+Sequences work on their own. To supply a local alignment, pass
+`engine.protein_ensemble("GAGGAG", a3m="query.a3m")` or add `--a3m query.a3m`
+to a single-sequence prediction. See [alignment inputs](docs/predictions.md#optional-alignments)
+for panels. Exported representatives include the original sample seed, index,
+spread schedule and coordinate transform for [replay](docs/ensembles.md#replaying-a-representative).
+The package ships code only.
 
 ## Predictions
 
@@ -103,7 +157,7 @@ printf '%s\n' '{"seq":"GAGGAG","ligand":"CCO","count":2}' | ocdde predict dockin
 
 ## Analysis without a sampler
 
-For precomputed inputs, install `python -m pip install '.[analysis]'`.
+For precomputed inputs, install `python -m pip install .`.
 Use `ocdde analysis --list` to see the 24 offline analyses. They cover
 reference recovery, landscape comparisons, ontology statistics, classifier
 features and other numerical readouts. No model or checkpoint is needed.
@@ -119,16 +173,17 @@ print(matches["distinct_matches"])
 printf '%s\n' '{"rmsd":[[0.5,4.0],[3.2,1.2]]}' | ocdde analysis poses -
 ```
 
-See the [analysis and compatibility reference](docs/tasks.md) for array shapes
-and JSON fields. Earlier `dde.run`, `ocdde run`, `dde.predict_affinity` and
-`ocdde --sequence ... --ligand ...` calls are still available. The public
-prediction catalogue is now `dde.TASKS`. Use `dde.analysis.TASKS` for offline
-inputs.
+See the [analysis reference](docs/tasks.md) for array shapes, JSON fields
+and examples that combine `dde.sample` with `dde.analysis`. Use `dde.TASKS`
+for the prediction catalogue and `dde.analysis.TASKS` for offline tasks.
 
 ## Affinity scoring
 
 Use one linear protein with standard one-letter amino acid codes. Each ligand
 must have a distinct parent molecule. Give an explicit stereoisomer when known.
+Supply one ASCII SMILES per ligand without whitespace or trailing names.
+Atom map numbers do not distinguish parent molecules or determine
+stereochemistry. Results retain the original input SMILES.
 For salts, the sampler sees the full SMILES and scoring uses the largest
 connected heavy-atom fragment. A tie for largest fragment raises an error.
 Supported parent elements are B, C, N, O, F, Si, P, S, Cl, Se, Br and I.
@@ -139,7 +194,9 @@ Supported parent elements are B, C, N, O, F, Si, P, S, Cl, Se, Br and I.
 2. Pool all ligands equally, including the one being scored. For each pose,
    measure contact with the shared pocket, chemically matched ligand contact
    and steric clearance. The shared pocket weights each residue by its mean
-   contact across the pool.
+   contact across the pool. DDE uses accurate summation for the profile
+   and pocket dot products so array layout and frame order do not split
+   ties. Results follow the input ligand order.
 3. Set one bit per measure when its value strictly exceeds the pooled
    two-thirds quantile. This gives eight states. Smooth the ligand and mean
    reference occupancies with the same Hamming-distance kernel, using unit
@@ -159,6 +216,10 @@ The offline tests use synthetic inputs and require no checkpoint or sampler.
 python -m pip install '.[test]'
 python -m pytest -q
 ```
+
+The additional `tests/test_opencomplex2.py` checks run when OpenComplex2 is
+installed. They exercise its public types and call signatures with synthetic
+coordinates. No weights or database downloads are needed.
 
 ## License
 
