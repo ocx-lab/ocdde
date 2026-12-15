@@ -4,14 +4,18 @@ import os
 from dataclasses import asdict
 from functools import partial
 
+from . import ligands as ligand_tasks
 from ._complex import complexes
 from ._geometry import _parse_ligand
+from ._heads import map_pockets, score_head
 from ._inputs import panel
 from ._kincore import ADP, ATP, KinCoRe
 from ._responses import probe_scores, rank_variants, reference_cleft, response, size_profile
 from .affinity import _sample_series, _series
+from .ensembles import cryptic_pockets, protein_ensemble, rna_ensemble
 from .gfep import _cleft_indices, cleft_distances, cleft_shift
 from .kinase import reverse_screen
+from .modes import binding_modes, pose_validation
 from .sampling import (
     _frames,
     _sampler,
@@ -21,6 +25,7 @@ from .sampling import (
     stream_seed,
     validate_seed,
 )
+from .screening import screen
 from .stability import _compare_contacts, _native_contacts
 from .structure import aligned_rmsf
 
@@ -33,7 +38,17 @@ def _check_bins(bins):
 class DDE:
     """Reuse one lazily loaded local sampler for any number of predictions."""
 
-    def __init__(self, checkpoint=None, *, model=None, device="cuda", num_samples=None, seed=42):
+    def __init__(
+        self,
+        checkpoint=None,
+        *,
+        model=None,
+        device="cuda",
+        num_samples=None,
+        seed=42,
+        affinity_head=None,
+        mapper=None,
+    ):
         validate_seed(seed)
         if num_samples is not None:
             positive(num_samples, "num_samples")
@@ -44,6 +59,8 @@ class DDE:
         self.num_samples = num_samples
         self.seed = seed
         self._model = model
+        self._affinity_head = affinity_head
+        self._mapper = mapper
 
     @property
     def model(self):
@@ -79,12 +96,16 @@ class DDE:
             raise ValueError(f"Unknown prediction {task!r}. Choose from {', '.join(TASKS)}")
         return getattr(self, task)(**inputs)
 
-    def affinity(self, seq, ligands=None, *, ligand=None):
+    def affinity(self, seq, ligands=None, *, ligand=None, method="gfep"):
         """Rank a ligand series or summarize a single complex."""
+        if method not in ("gfep", "head"):
+            raise ValueError("Choose gfep or head")
         seq = normalize_sequence(seq)
         if (ligands is None) == (ligand is None):
             raise ValueError("Supply ligand or ligands")
         parsed = _series(ligands if ligand is None else ligand)
+        if method == "head":
+            return score_head(self._affinity_head, seq, parsed, self.num_samples or 10, self.seed)
         results = _sample_series(seq, parsed, self.model, self.num_samples or 1000, self.seed)
         return dict(
             mode="relative_potency" if len(results) > 1 else "geometry_only",
@@ -149,8 +170,27 @@ class DDE:
             condition(ligand), condition(ATP), condition(ADP), min_valid_frames=min_valid_frames
         )
 
-    def docking(self, seq, ligand, *, count=5):
+    def contact_screening(self, sequences, ligand, *, min_valid_frames=2):
+        """Rank proteins for one ligand by the consistency of atom contacts."""
+        targets = panel(sequences)
+        parsed = _parse_ligand(ligand)
+        pairs = ((name, seq, parsed) for name, seq in targets.items())
+        return screen(
+            self._draw, pairs, attempts=self.num_samples or 30, min_valid_frames=min_valid_frames
+        )
+
+    def hit_screening(self, seq, ligands, *, min_valid_frames=2):
+        """Rank a ligand panel for one protein by contact consistency."""
+        seq = normalize_sequence(seq)
+        pairs = ((None, seq, parsed) for parsed in _series(ligands))
+        return screen(
+            self._draw, pairs, attempts=self.num_samples or 30, min_valid_frames=min_valid_frames
+        )
+
+    def docking(self, seq, ligand, *, count=5, validate=False):
         """Return representative complexes as PDB with matching ligand SDF records."""
+        if not isinstance(validate, bool):
+            raise ValueError("validate must be a boolean")
         seq = normalize_sequence(seq)
         _parse_ligand(ligand)
         positive(count, "count")
@@ -160,15 +200,56 @@ class DDE:
         frames = self._draw(
             seq, ligand=ligand, spread=("static", "low"), quality="geometry", stream=True
         )
-        return complexes(frames, len(seq), ligand, count, self.seed)
+        return complexes(frames, len(seq), ligand, count, self.seed, validate=validate)
 
-    def pockets(self, seq):
+    def binding_modes(self, seq, ligand, *, count=5):
+        """Group sampled complexes by binding site and ligand pose."""
+        self._require_samples(2)
+        return binding_modes(self._draw, seq, ligand, count=count, seed=self.seed)
+
+    def pose_validation(self, seq, ligand):
+        """Check ligand geometry and receptor clashes across sampled poses."""
+        self._require_samples(2)
+        return pose_validation(self._draw, seq, ligand)
+
+    def interaction_fingerprint(self, seq, ligand):
+        """Estimate per-residue frequencies of protein–ligand interactions."""
+        return ligand_tasks.interaction_fingerprint(self._draw, seq, ligand)
+
+    def ligand_response(self, seq, ligand):
+        """Compare the receptor with and without a ligand."""
+        self._require_samples(2)
+        return ligand_tasks.ligand_response(self._draw, seq, ligand)
+
+    def ligand_comparison(self, seq, ligands):
+        """Compare interaction patterns and pocket geometry across ligands."""
+        self._require_samples(2)
+        return ligand_tasks.ligand_comparison(self._draw, seq, ligands)
+
+    def cryptic_pockets(self, seq, *, count=5):
+        """Find candidate sites that open and close in ligand-free samples."""
+        self._require_samples(2)
+        return cryptic_pockets(self._draw, seq, count=count)
+
+    def protein_ensemble(self, seq, *, count=5):
+        """Cluster protein conformations and export representative structures."""
+        return protein_ensemble(self._draw, seq, count=count, seed=self.seed)
+
+    def rna_ensemble(self, seq, *, count=5):
+        """Cluster RNA conformations and export representative structures."""
+        return rna_ensemble(self._draw, seq, count=count, seed=self.seed)
+
+    def pockets(self, seq, *, method="probe"):
         """Score residues by mean probe contact and report probe-induced changes."""
+        if method not in ("probe", "mapper"):
+            raise ValueError("Choose probe or mapper")
         seq = normalize_sequence(seq)
         if len(seq) < 2:
             raise ValueError("Need at least two residues for a probe response")
         self._require_samples(2)
-        draw = partial(self._draw, spread="static", quality="probe", self_cond_iters=2)
+        draw = partial(self._draw, spread="static", quality=method, self_cond_iters=2)
+        if method == "mapper":
+            return map_pockets(draw, seq, self._mapper, attempts=self.num_samples or 30)
         return probe_scores(draw, seq)
 
     def dimensions(self, seq, *, bins=220):
@@ -219,6 +300,16 @@ TASKS = {
         DDE.stability,
         DDE.binding_response,
         DDE.target_screening,
+        DDE.contact_screening,
+        DDE.hit_screening,
+        DDE.binding_modes,
+        DDE.pose_validation,
+        DDE.interaction_fingerprint,
+        DDE.ligand_response,
+        DDE.ligand_comparison,
+        DDE.cryptic_pockets,
+        DDE.protein_ensemble,
+        DDE.rna_ensemble,
         DDE.docking,
         DDE.pockets,
         DDE.dimensions,
@@ -230,8 +321,25 @@ TASKS = {
 
 
 def predict(
-    task, *, checkpoint=None, model=None, num_samples=None, device="cuda", seed=42, **inputs
+    task,
+    *,
+    checkpoint=None,
+    model=None,
+    num_samples=None,
+    device="cuda",
+    seed=42,
+    affinity_head=None,
+    mapper=None,
+    **inputs,
 ):
     """Run a single prediction. Use DDE directly to reuse the loaded sampler."""
-    engine = DDE(checkpoint, model=model, num_samples=num_samples, device=device, seed=seed)
+    engine = DDE(
+        checkpoint,
+        model=model,
+        num_samples=num_samples,
+        device=device,
+        seed=seed,
+        affinity_head=affinity_head,
+        mapper=mapper,
+    )
     return engine.predict(task, **inputs)

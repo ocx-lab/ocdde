@@ -18,7 +18,10 @@ The CLI serializes arrays as lists and missing values as `null`.
 - Set `checkpoint` or `OCDDE_CHECKPOINT` once, or pass an already loaded
   `model`. The CLI accepts `--checkpoint`, `--num-samples`, `--seed` and
   `--device`. Defaults are 30 attempts per ensemble, 1000 per ligand for
-  affinity, seed 42 and device `cuda`. Use `cpu` for CPU inference.
+  gFEP affinity, 10 for the optional affinity head, seed 42 and device `cuda`.
+  Use `cpu` for CPU inference. When using direct sequence flags, put optional
+  settings in `--count`, `--validate`, `--method` or `--min-valid-frames` where
+  applicable. When using JSON, include task settings in the JSON object.
 - A request has one seed. Each sequence and ligand combination has its
   own repeatable stream, independent of panel order. Affinity uses the
   canonical parent ligand to derive the stream.
@@ -26,6 +29,31 @@ The CLI serializes arrays as lists and missing values as `null`.
   reconstruction loss at most 0.0005. Each requested spread must retain at
   least one frame. Increase the number of attempts if filtering removes
   a spread. Distances are in Å.
+
+## Contact consistency
+
+Use `contact_screening(sequences, ligand)` for multiple proteins and one
+ligand. Pass a list of distinct protein sequences or a mapping of names
+to sequences. This works without kinase annotations or nucleotide controls.
+Use `hit_screening(seq, ligands)` to apply the same measure to one protein
+and a list of distinct ligand SMILES. The latter direction is exploratory.
+
+Each protein–ligand pair uses the low spread, two self-conditioning
+iterations and the geometry filter. For each retained pose, OCDDE records
+protein and parent-ligand heavy-atom pairs strictly closer than 4 Å.
+It excludes terminal OXT. Atom indices stay fixed across poses. The
+`score` averages the Jaccard similarity over all unordered pairs of poses.
+For each pair, divide the size of the contact intersection by the size
+of the contact union. Two empty sets contribute
+zero. Contact-free poses remain in the denominator.
+
+The result includes `attempted_per_pair` and `min_valid_frames`. Pairs
+below this minimum (default 2) go into `excluded` with their retained counts.
+An empty `results` list means no pair qualified. Each ranked row includes
+`smiles`, optional `target`, `score`, `rank`, `retained`, `contact_frames`
+and `mean_contacts` per retained pose. Higher scores indicate more consistent
+contacts. Ties share average ranks. Treat scores as a structural screen.
+Neither activity nor affinity follows from contact consistency alone.
 
 ## Relative scores
 
@@ -37,7 +65,8 @@ in input order. Each row in `results` includes `smiles`, `mean_matched_contact`,
 Ties share the minimum rank. A single ligand returns `mode="geometry_only"`
 and null score and rank. Use at least two distinct parents for
 `mode="relative_potency"`. Changing the panel changes the shared reference.
-See the [scoring definition](../README.md#affinity-scoring).
+This is the default `method="gfep"`. See the
+[scoring definition](../README.md#affinity-scoring).
 
 ### stability(seq, variants)
 
@@ -106,11 +135,22 @@ before interpreting a rank.
 
 ## Structures and residue profiles
 
+- [Protein and RNA ensembles and cryptic pockets](ensembles.md) describes
+  `protein_ensemble(seq)`, `rna_ensemble(seq)` and `cryptic_pockets(seq)`.
+- [Binding modes and geometry checks](modes.md) covers
+  `binding_modes(seq, ligand)`, `pose_validation(seq, ligand)` and the
+  optional `validate=True` in `docking`.
+- [Interactions and responses](ligands.md) details
+  `interaction_fingerprint(seq, ligand)`, `ligand_response(seq, ligand)`
+  and `ligand_comparison(seq, ligands)`.
+
 ### docking(seq, ligand)
 
 The sampler cycles through static and low spreads. After geometry filtering,
 OCDDE aligns each receptor to the first retained frame and clusters the
-ligand heavy atoms. It selects up to `count` representatives (default 5).
+parent ligand heavy atoms. Counterions do not affect pose selection at fixed
+parent coordinates. The exported structures retain all fragments. OCDDE
+selects up to `count` representatives (default 5).
 Each item in `complexes` contains the zero-based retained frame `index` and
 `pdb` text for that same protein and ligand, chains A and B. The matching
 `ligand_sdf` record uses the aligned chain B coordinates and the input
@@ -140,7 +180,8 @@ The scores are exploratory and have no probability calibration.
 
 Results include `positions`, `scores`, `by_probe`, `probe_frames`, bond and
 geminal `response` and apo `packing`. To apply a separately trained classifier
-with a cavity graph, use the [pocket analysis](tasks.md#pockets).
+with an existing cavity graph, use the [pocket analysis](tasks.md#pockets).
+For automatic graph generation, see the optional Mapper below.
 
 ### dimensions(seq)
 
@@ -195,3 +236,52 @@ temporary directory. The tool must emit one `Labels` line per frame and
 a matching `Distances` line for each usable screening frame. Temporary files
 are removed after each frame. To work with existing annotations directly,
 use [kinase_states](tasks.md#kinase_states) or [reverse_screen](tasks.md#reverse_screen).
+
+## Optional trained readouts
+
+OCDDE ships neither fitted coefficients nor a trained affinity head.
+Requesting either method without its dependencies raises an error.
+The two default methods remain available independently.
+
+### Binding-site Mapper
+
+Use `engine.pockets(seq, method="mapper")` or `--method mapper` with
+fpocket 4.0 on PATH. Alternatively, set `OCDDE_FPOCKET` to the executable.
+Provide the trained readout once with `DDE(mapper=params)` or set
+`OCDDE_MAPPER` to a local JSON file containing only `coefficients`
+(16 numbers) and `intercept` (one number).
+
+Mapper keeps frames with a valid bond fraction in (0.99, 1] and a finite
+solver loss in [0, 1). The default probe readout retains its bond-only
+filter. Mapper requires at least two retained apo frames and at least
+one per probe. It runs fpocket
+once per retained ligand-free frame in a temporary directory, averages the
+cavity graph and builds 16 features. The first eight columns are the four
+probes in `ocdde.pockets.PROBES` order, each with bond and geminal responses.
+The next eight propagate these responses through the cavity graph. Both
+blocks use within-protein normalization before propagation and log1p after
+it. The packing column of the 17-feature analysis is omitted.
+
+The output adds `apo_frames`, `features` and `frame_counts`. Each entry
+in `frame_counts` is keyed by `apo` or the probe SMILES and reports
+`attempted`, `retained` and `dropped` counts. Its `scores` are fitted logits
+minus the log of the sum of predicted positive probabilities for the receptor.
+Use a readout fitted with the same probe order, graph and feature definition.
+See [offline fitting](tasks.md#pockets) for fitting on your own labelled inputs.
+
+### Affinity head
+
+This adapter is available in Python. Supply a callable once using
+`engine = DDE(affinity_head=predictor)`, then call
+`engine.affinity(seq, ligands, method="head")`.
+The adapter calls `predictor(seq, smiles, num_samples=n, seed=seed)` for
+each ligand. The callable owns its model and any required preprocessing.
+It must return a one-dimensional array of exactly `n` finite scores, with
+larger values corresponding to stronger binding. The standard sampler
+checkpoint alone does not provide this callable.
+
+The default is ten predictions per complex. Override this with the engine's
+`num_samples`. Each row in `results` contains the original `smiles`, the
+arithmetic mean `score` and its descending `rank` in the supplied panel.
+Ties share the minimum rank. A single ligand has a score and no rank.
+Scale and calibration depend on the supplied predictor.

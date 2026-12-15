@@ -5,14 +5,32 @@ from inspect import signature
 
 from .affinity import score_affinity
 from .dimensions import dimensions, go_effects, idr_shift, pair_distribution, pair_shift, radii
+from .fidelity import ensemble_fidelity, pocket_fidelity
 from .gfep import cleft_distances, cleft_shift, relative_shift, stability_shift
 from .kinase import kinase_states, kincore_records, reverse_screen
 from .landscape import landscape, project
-from .pockets import cavity_graph, fit_pocket, pocket_features, pocket_scores, probe_response
+from .ligands import fingerprint_similarity, gaussian_rms_w2
+from .pockets import (
+    cavity_graph,
+    fit_pocket,
+    mapper_features,
+    pocket_features,
+    pocket_scores,
+    probe_response,
+)
 from .poses import pose_recovery, pose_rmsd, representatives
+from .recovery import (
+    endpoint_recovery,
+    pocket_recovery,
+    pose_occupancy,
+    sampling_curve,
+    structure_recovery,
+)
 from .sampling import validate_seed
+from .screening import contact_consistency
 from .stability import stability
 from .structure import aligned_rmsf, ensemble_shift, invariant_core, rna_rmsf, shift_panel
+from .validity import pose_validity
 
 __all__ = [
     "TASKS",
@@ -20,21 +38,31 @@ __all__ = [
     "cavity_graph",
     "cleft_distances",
     "cleft_shift",
+    "contact_consistency",
     "dimensions",
+    "endpoint_recovery",
+    "ensemble_fidelity",
     "ensemble_shift",
+    "fingerprint_similarity",
     "fit_pocket",
+    "gaussian_rms_w2",
     "go_effects",
     "idr_shift",
     "invariant_core",
     "kinase_states",
     "kincore_records",
     "landscape",
+    "mapper_features",
     "pair_distribution",
     "pair_shift",
     "pocket_features",
+    "pocket_fidelity",
+    "pocket_recovery",
     "pocket_scores",
+    "pose_occupancy",
     "pose_recovery",
     "pose_rmsd",
+    "pose_validity",
     "probe_response",
     "project",
     "radii",
@@ -43,10 +71,12 @@ __all__ = [
     "reverse_screen",
     "rna_rmsf",
     "run",
+    "sampling_curve",
     "score_affinity",
     "shift_panel",
     "stability",
     "stability_shift",
+    "structure_recovery",
 ]
 
 
@@ -59,8 +89,12 @@ def _profiles(ligands, contacts, matched, clearance):
     return {"results": [asdict(r) for r in results]}
 
 
-def _features(response, packing, graph, *, classifier=None):
-    features = pocket_features(response, packing, graph)
+def _features(response, graph, packing=None, *, classifier=None):
+    features = (
+        mapper_features(response, graph)
+        if packing is None
+        else pocket_features(response, packing, graph)
+    )
     out = dict(features=features)
     if classifier is not None:
         out["scores"] = pocket_scores(features, **classifier)
@@ -82,6 +116,16 @@ _ANALYSES = {
     "reverse_screen": reverse_screen,
     "landscape": landscape,
     "poses": pose_recovery,
+    "contact_consistency": contact_consistency,
+    "pose_validity": pose_validity,
+    "pose_occupancy": pose_occupancy,
+    "fingerprint_similarity": fingerprint_similarity,
+    "ensemble_fidelity": ensemble_fidelity,
+    "pocket_fidelity": pocket_fidelity,
+    "endpoint_recovery": endpoint_recovery,
+    "pocket_recovery": pocket_recovery,
+    "structure_recovery": structure_recovery,
+    "sampling_curve": sampling_curve,
 }
 
 

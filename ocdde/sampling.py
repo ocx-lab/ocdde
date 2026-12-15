@@ -43,10 +43,15 @@ def finite(values, ndim, name):
     return x
 
 
-def coordinates(values):
-    x = finite(values, 3, "coordinates")
-    if x.shape[-1] != 3:
+def coordinates(values, *, preserve_dtype=False):
+    """Validate in bounded blocks. Streaming callers promote individual frames."""
+    x = np.asarray(values, dtype=None if preserve_dtype else float)
+    if x.ndim != 3 or x.shape[-1] != 3 or not x.size or x.dtype.kind not in "iuf":
         raise ValueError("Expected coordinates of shape (frames, sites, 3)")
+    block = max(1, 65536 // (3 * x.shape[1]))
+    for start in range(0, len(x), block):
+        if not np.isfinite(x[start : start + block]).all():
+            raise ValueError("Expected finite coordinates")
     return x
 
 
@@ -126,6 +131,7 @@ class Ensemble:
     atoms: tuple
     xyz: np.ndarray
     regimes: np.ndarray
+    ligand: str | None = None
 
     def __post_init__(self):
         xyz = np.asarray(self.xyz)
@@ -205,6 +211,10 @@ def _spread_cycle(api, spread):
     return tuple(cycle)
 
 
+class _NoRetainedFrames(ValueError):
+    """All requested samples failed the quality filter."""
+
+
 def _frames(
     sequence,
     *,
@@ -221,7 +231,7 @@ def _frames(
     """Yield quality-filtered frames and check coverage when the stream ends."""
     positive(num_samples, "num_samples")
     sequence = normalize_sequence(sequence, rna=rna)
-    if quality not in (None, "geometry", "probe"):
+    if quality not in (None, "geometry", "probe", "mapper"):
         raise ValueError("Unknown quality filter")
     api = _sampler()
     cycle = _spread_cycle(api, spread)
@@ -249,6 +259,10 @@ def _frames(
             continue
         if quality == "probe" and not frame.metrics.valid_bonds_ratio > 0.99:
             continue
+        if quality == "mapper" and not (
+            0.99 < frame.metrics.valid_bonds_ratio <= 1.0 and 0 <= frame.metrics.solve_loss < 1.0
+        ):
+            continue
         if atoms is None:
             atoms = tuple(frame.atoms)
             selected_atoms = atoms
@@ -270,7 +284,8 @@ def _frames(
         raise ValueError(f"Sampler returned {count} frames, expected {num_samples}")
     if len(kept) != expected or kept.keys() != attempted.keys():
         details = ", ".join(f"{key}={kept[key]}/{n}" for key, n in attempted.items())
-        raise ValueError(
+        error = ValueError if kept else _NoRetainedFrames
+        raise error(
             f"Expected {expected} spreads, retained {len(kept)}. "
             f"Retained/attempted per spread: {details}. Try increasing num_samples."
         )
@@ -312,4 +327,4 @@ def sample(
         labels.append(label)
     if len(labels) < num_samples:
         storage.resize((len(labels), *storage.shape[1:]))
-    return Ensemble(sequence.strip().upper(), atoms, storage, np.asarray(labels))
+    return Ensemble(sequence.strip().upper(), atoms, storage, np.asarray(labels), ligand=ligand)

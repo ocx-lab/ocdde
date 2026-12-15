@@ -30,12 +30,17 @@ def _list(tasks):
 
 def _fields(args):
     if args.mode == "predict":
-        flags = args.seq or args.ligand or args.variant
+        settings = {
+            name: getattr(args, name)
+            for name in ("count", "validate", "method", "min_valid_frames")
+            if getattr(args, name) is not None
+        }
+        flags = args.seq or args.ligand or args.variant or settings
         if args.input is not None and flags:
-            raise ValueError("Provide either a JSON request or sequence flags")
+            raise ValueError("Provide either a JSON request or task flags")
         if args.input is None:
-            data = {}
-            if args.task == "target_screening":
+            data = settings
+            if args.task in ("target_screening", "contact_screening"):
                 data["sequences"] = args.seq
             elif args.task == "conformational_response":
                 if len(args.seq) != 2:
@@ -46,7 +51,7 @@ def _fields(args):
                     raise ValueError("Supply one --seq")
                 data["seq"] = args.seq[0]
             if args.ligand:
-                if args.task == "affinity":
+                if args.task in ("affinity", "hit_screening", "ligand_comparison"):
                     data["ligands"] = args.ligand
                 elif len(args.ligand) == 1:
                     data["ligand"] = args.ligand[0]
@@ -82,7 +87,15 @@ def _run(mode, argv):
             "--seq", action="append", default=[], help="Sequence, repeat for a panel or comparison"
         )
         parser.add_argument(
-            "--ligand", action="append", default=[], help="SMILES, repeat for affinity"
+            "--ligand", action="append", default=[], help="SMILES, repeat for a ligand panel"
+        )
+        parser.add_argument("--count", type=int, help="Maximum representatives or sites")
+        parser.add_argument(
+            "--validate", action="store_true", default=None, help="Check docking representatives"
+        )
+        parser.add_argument("--method", help="Pocket or affinity scoring method")
+        parser.add_argument(
+            "--min-valid-frames", type=int, help="Minimum retained frames for screening"
         )
         parser.add_argument(
             "--variant",

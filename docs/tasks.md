@@ -11,6 +11,9 @@ interfaces also accept the legacy `sequence` schemas in this document.
 The per-task sampling settings below apply to those compatibility calls.
 Both CLIs return JSON. Python returns dictionaries with NumPy arrays.
 
+For contact consistency, pose checks, reference recovery, sampling
+curves and ensemble fidelity, see [additional offline analyses](#additional-offline-analyses).
+
 ## Conventions
 
 - With `sequence`, pass `--checkpoint PATH` on the command line. In Python,
@@ -49,7 +52,7 @@ Both CLIs return JSON. Python returns dictionaries with NumPy arrays.
 ### affinity
 
 Supply `sequence` and `ligands`, a SMILES string or list. The
-[affinity guide](../README.md#rank-a-ligand-series) describes the scoring
+[affinity guide](../README.md#affinity-scoring) describes the scoring
 rule and the shorter CLI. The named task returns a `results` list in input
 order. One ligand gives contact and clearance summaries. Two or more
 distinct parents give a relative score and rank. Ranking compares scores
@@ -71,12 +74,21 @@ Supply `sequence` and `ligand`. The default `mode="multipocket"` combines
 static and low spreads. Use `mode="altloc"` for static alone. After geometry
 filtering, fit receptor Cα atoms to the first retained frame. The result
 contains zero-based `indices` into the retained pool and aligned heavy-atom
-`ligand_xyz`. If the pool exceeds `count` (default 1000), k-means selects
+`ligand_xyz` for the largest connected fragment. If the pool exceeds
+`count` (default 1000), k-means selects
 the closest member of each cluster to its centre.
+
+`analysis.representatives` reads the SMILES stored by `dde.sample`.
+For an ensemble constructed without this metadata, pass `ligand=smiles`
+to identify the parent. Without a molecular graph, all chain B heavy
+atoms participate.
 
 Optional `references` have shape `[reference poses, ligand atoms, 3]` in
 that same receptor frame. Supply `permutations` as rows of allowed zero-based
 atom orders, including the identity if allowed. The default is identity only.
+For salts, use parent atoms in SMILES order. The compatibility command
+also accepts full-formulation references and permutations that keep
+the parent fragment intact. It strips the other fragments before scoring.
 The fit uses the full receptor. For pocket-specific fits or other atom
 correspondences, supply a precomputed `rmsd` matrix with one row per
 reference and one column per candidate.
@@ -106,8 +118,10 @@ distance changes and `packing` of length L for L residues. To obtain the
   and order. Each cavity in a list holds its fpocket alpha sphere centres as
   XYZ triplets. Use an empty list for a frame with no cavities.
 
-For precomputed analysis, supply `response`, `packing` and `graph`.
-A `classifier` object with 17 `coefficients` and a scalar `intercept` adds
+For precomputed analysis, supply `response` and `graph` for the 16 Mapper
+features. Including `packing` appends a normalized packing column for the
+original 17 features. A `classifier` with the matching number of
+`coefficients` and a scalar `intercept` adds
 within-receptor `scores`. Fit it separately using `dde.analysis.fit_pocket(features,
 labels)` with both binary classes from training receptors. Keep evaluation
 receptors separate. The package includes no trained coefficients.
@@ -291,3 +305,67 @@ by the square root of the mean of the two sample variances.
 printf '%s\n' '{"exponents":[0.4,0.6,0.5,0.7],"annotations":{"example":[true,false,true,false]}}' \
   | ocdde analysis go_effects -
 ```
+
+## Additional offline analyses
+
+These functions accept precomputed inputs only. They are available via
+`ocdde.analysis`, `analysis.run` and `ocdde analysis`. All returned candidate
+indices start at zero. Input positions in a `pocket` start at one.
+
+### Contacts and ligand poses
+
+| Function | Input and output |
+| --- | --- |
+| `contact_consistency(contacts)` | A list per pose of nonnegative integer pairs `[protein_atom, ligand_atom]` with consistent indexing. Use `[]` for an empty pose. Returns the [mean Jaccard score](predictions.md#contact-consistency) and counts for at least two poses. |
+| `fingerprint_similarity(first, second)` | Two matched nonnegative frequency vectors or residue-by-type arrays in [0, 1]. Returns the cosine similarity or null if either is zero. |
+| `pose_validity(ligand, ligand_xyz, protein_xyz, protein_elements)` | SMILES, heavy-atom coordinates and receptor elements. Returns the same seven [geometry checks](modes.md#existing-coordinates) as pose validation. |
+| `pose_occupancy(candidates, reference)` | Matched ligand coordinates in a shared receptor frame. Supply an aligned reference pose or trajectory. Returns each candidate's RMSD to the mean reference pose, `hits` and `fraction` strictly below `cutoff` (default 2 Å). |
+
+For symmetric ligands, supply the allowed zero-based `permutations`,
+including identity. Before computing a reference mean, OCDDE reorders
+each later reference frame to minimize distance to the first, keeping
+the original order on a tie. Candidates are compared to that mean using
+the supplied permutations. No ligand translation or rotation is fitted.
+
+### Structural recovery and sampling budgets
+
+- `sampling_curve(values, budgets)` computes the expected best value in
+  each uniform draw without replacement. Pass distinct positive integer
+  budgets up to the pool size. Set `higher_is_better=False` to minimize.
+  Supplying `threshold` adds the probability of strictly exceeding it
+  (strictly below for minimization). Tied values occupy distinct slots.
+- `structure_recovery(metrics, budgets=None)` takes a mapping of per-candidate
+  score vectors in the same order. Allowed keys are `tm_score`, `lddt`,
+  `gdt_ts`, `gdt_ha` and `rmsd`. It minimizes RMSD and maximizes each other
+  score independently. Each entry contains the best index, its score and
+  the budget curve. These are reference-based upper bounds on selection.
+- `endpoint_recovery(tm_a, tm_b, tm_pair, budgets=None)` takes two lists
+  of TM-scores to two endpoints and their mutual TM-score. The full-pool
+  `ensemble_tm` averages the two maxima. Recovery requires this value to
+  exceed `0.55 + 0.45 * tm_pair`. The curve reports expected score and exact
+  recovery probability using independent draws without replacement at each
+  endpoint. The default budget is the smaller pool size. No padding is added.
+- `pocket_recovery(reference, samples, pocket)` takes one reference
+  `[sites, 3]`, candidate frames and matched pocket indices. Each candidate
+  is fitted to the full receptor before evaluating pocket RMSD. It returns
+  all RMSDs, the best index, minimum RMSD, the fraction strictly below
+  `cutoff` (default 1.5 Å) and whether any candidate passed.
+
+### Ensemble comparisons
+
+Use `ensemble_fidelity(reference, samples)` for two receptor ensembles with
+at least two frames each and at least three matched sites. Frame counts can
+differ. Both fidelity functions validate coordinates in blocks and preserve
+the input array precision until individual frames are processed. Each
+frame is aligned on all sites to the first reference frame.
+The output gives reference and sample RMSF, their mean absolute difference,
+Pearson correlation (null for a constant profile) and `gaussian_rms_w2`.
+The latter summarizes the site-wise 2-Wasserstein distances between 3D
+Gaussians fitted with population covariance, as a root mean square in Å.
+For existing moments use the Python helper
+`analysis.gaussian_rms_w2(mean_a, cov_a, mean_b, cov_b)`.
+
+Use `pocket_fidelity(reference, samples, pocket)` to restrict the readout
+to a subset of sites after the same global fit. Optionally supply
+`reference_sasa` and `sample_sasa`, one nonnegative total pocket area per
+frame, to obtain the 1D Wasserstein distance `sasa_w1` in Å².

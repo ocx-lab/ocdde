@@ -32,7 +32,12 @@ for row in series["results"]:
 
 size = engine.dimensions("GAGGAG")
 variants = engine.stability("GAGGAG", ["A2G", "GAGAG"])
-poses = engine.docking("GAGGAG", "CCO")
+poses = engine.docking("GAGGAG", "CCO", validate=True)
+targets = engine.contact_screening({"first": "GAGGAG", "second": "GAGAG"}, "CCO")
+hits = engine.hit_screening("GAGGAG", ["CCO", "CCCO"])
+modes = engine.binding_modes("GAGGAG", "CCO")
+checks = engine.pose_validation("GAGGAG", "CCO")
+shift = engine.ligand_response("GAGGAG", "CCO")
 ```
 
 The first prediction loads the model. Subsequent calls on the same engine
@@ -45,28 +50,41 @@ The adapter uses `import opencomplex as ocsampler` and supports the
 
 ## Predictions
 
-Each name is both an engine method and an `ocdde predict` task. The
+Each of the 20 names is both an engine method and an `ocdde predict` task. The
 [prediction reference](docs/predictions.md) explains sampling, field names,
 interpretation and optional settings.
 
 | Method | Required input | Main output |
 | --- | --- | --- |
-| `affinity` | `seq`, `ligands` or `ligand` | Within-series potency ranks, geometry for a single ligand |
-| `stability` | `seq`, `variants` | Relative native-contact stability scores and ranks |
-| `binding_response` | `seq`, `variants`, `ligand` | Reference pocket support, cleft occupancy changes and ranks |
-| `target_screening` | `sequences`, `ligand` | Kinase ranking and valid frame counts by condition |
-| `docking` | `seq`, `ligand` | Representative complexes in PDB and matching ligands in SDF |
-| `pockets` | `seq` | Residue contact scores and probe-induced changes |
-| `dimensions` | `seq` | Disordered-chain radius of gyration and P(r) |
-| `conformational_response` | `seq_a`, `seq_b` | Folded-chain ΔRg, ΔP(r) and structural displacement |
+| [`protein_ensemble`](docs/ensembles.md) | `seq` | Protein clusters, sample fractions and representative PDBs |
+| [`rna_ensemble`](docs/ensembles.md) | `seq` | RNA clusters, sample fractions and representative PDBs |
 | `flexibility` | `seq` | Protein or RNA fluctuations by residue |
 | `kinase_conformation` | `seq` | KinCoRe state frequencies |
+| `dimensions` | `seq` | Disordered-chain radius of gyration and P(r) |
+| `pockets` | `seq` | Residue contact scores and probe-induced changes |
+| [`cryptic_pockets`](docs/ensembles.md#cryptic_pockets) | `seq` | Candidate cavities, open and closed structures, area and volume |
+| [`contact_screening`](docs/predictions.md#contact-consistency) | `sequences`, `ligand` | General protein ranking by contact consistency |
+| `target_screening` | `sequences`, `ligand` | Kinase ranking and valid frame counts by condition |
+| [`hit_screening`](docs/predictions.md#contact-consistency) | `seq`, `ligands` | Exploratory ligand ranking by contact consistency |
+| [`docking`](docs/modes.md) | `seq`, `ligand` | Representative PDB and SDF pairs, optional checks |
+| [`binding_modes`](docs/modes.md) | `seq`, `ligand` | Sites, mode fractions, contacts and representative complexes |
+| [`pose_validation`](docs/modes.md) | `seq`, `ligand` | Per-pose geometry checks and failure counts |
+| [`interaction_fingerprint`](docs/ligands.md) | `seq`, `ligand` | Interaction frequencies by residue and type |
+| `affinity` | `seq`, `ligands` or `ligand` | Within-series potency ranks, geometry for a single ligand by default |
+| `stability` | `seq`, `variants` | Relative native-contact stability scores and ranks |
+| `binding_response` | `seq`, `variants`, `ligand` | Reference pocket support, cleft occupancy changes and ranks |
+| [`ligand_response`](docs/ligands.md#ligand_response) | `seq`, `ligand` | Bound minus free fluctuations, exposure, pocket volume and displacement |
+| [`ligand_comparison`](docs/ligands.md#ligand_comparison) | `seq`, `ligands` | Pairwise fingerprint similarities and shared pocket distances |
+| `conformational_response` | `seq_a`, `seq_b` | Folded-chain ΔRg, ΔP(r) and structural displacement |
 
-**Interpretation.** Ranking scores are dimensionless. A single ligand yields
-geometry alone. Absolute Kd, IC50 and binding free energy require separate
-calibration. Automatic cleft selection and mean probe contacts are exploratory
-structural readouts. The two kinase tasks require a local installation of
+**Interpretation.** Default ranking scores are dimensionless. Contact
+consistency measures how often poses agree. A repeatable pose can still be
+incorrect. Absolute Kd, IC50 and binding free energy require separate
+calibration. Cavity detection, automatic cleft selection and probe contacts
+are exploratory. The two kinase tasks require a local installation of
 [KinCoRe and HMMER](docs/predictions.md#kinase-setup).
+The [optional trained readouts](docs/predictions.md#optional-trained-readouts)
+require separate parameters. All default methods work without these add-ons.
 
 ### Command line
 
@@ -77,13 +95,16 @@ JSON object to standard input. The command writes JSON to standard output.
 ```sh
 ocdde predict stability --seq GAGGAG --variant A2G --variant GAGAG
 ocdde predict conformational_response --seq GAGGAG --seq GAGAG
+ocdde predict contact_screening --seq GAGGAG --seq GAGAG --ligand CCO
+ocdde predict hit_screening --seq GAGGAG --ligand CCO --ligand CCCO
+ocdde predict docking --seq GAGGAG --ligand CCO --count 2 --validate
 printf '%s\n' '{"seq":"GAGGAG","ligand":"CCO","count":2}' | ocdde predict docking -
 ```
 
 ## Analysis without a sampler
 
 For precomputed inputs, install `python -m pip install '.[analysis]'`.
-Use `ocdde analysis --list` to see the 14 offline analyses. They cover
+Use `ocdde analysis --list` to see the 24 offline analyses. They cover
 reference recovery, landscape comparisons, ontology statistics, classifier
 features and other numerical readouts. No model or checkpoint is needed.
 

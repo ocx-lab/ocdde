@@ -98,9 +98,10 @@ def _mean_probe_contact(holo, smiles):
     return total / len(holo.xyz)
 
 
-def probe_scores(draw, seq):
+def probe_scores(draw, seq, *, apo=None):
     """Keep one probe ensemble at a time and weight the four probes equally."""
-    apo = draw(seq)
+    if apo is None:
+        apo = draw(seq)
     by_probe = np.zeros((len(seq), len(PROBES)))
     retained = []
 

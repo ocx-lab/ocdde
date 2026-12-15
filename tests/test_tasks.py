@@ -61,10 +61,10 @@ def test_analysis_catalogue(capsys):
     main(["analysis", "--list"])
     assert (
         {s.split()[0] for s in capsys.readouterr().out.splitlines()}
-        == set(requests())
+        == set(offline_requests())
         == set(dde.analysis.TASKS)
     )
-    assert len(dde.analysis.TASKS) == 14
+    assert len(dde.analysis.TASKS) == 24
     assert all(dde.analysis.TASKS.values())
 
 
@@ -185,6 +185,21 @@ def offline_requests():
         "stability": dict(reference=[0.5, 0.8], variant=[0.6, 0.7]),
         "cleft_shift": dict(reference=[[2, 1, 1]], variant=[[1, 2, 1]]),
         "poses": dict(rmsd=[[1, 4], [4, 1]]),
+        "contact_consistency": dict(contacts=[[[0, 1]], [[0, 1]], []]),
+        "pose_validity": dict(
+            ligand="CC",
+            ligand_xyz=[[0, 0, 0], [1.5, 0, 0]],
+            protein_xyz=[[5, 0, 0]],
+            protein_elements=["C"],
+        ),
+        "pose_occupancy": dict(candidates=xyz, reference=xyz[0]),
+        "fingerprint_similarity": dict(first=[1, 0], second=[1, 1]),
+        "ensemble_fidelity": dict(reference=xyz, samples=xyz),
+        "pocket_fidelity": dict(reference=xyz, samples=xyz, pocket=[1, 2]),
+        "endpoint_recovery": dict(tm_a=[0.6, 0.99], tm_b=[0.7, 0.9], tm_pair=0.6),
+        "pocket_recovery": dict(reference=xyz[0], samples=xyz, pocket=[1]),
+        "structure_recovery": dict(metrics=dict(lddt=[0.3, 0.6], rmsd=[1, 2])),
+        "sampling_curve": dict(values=[1, 2, 3], budgets=[1, 2]),
         "pockets": dict(
             response=np.ones((2, 4, 2)).tolist(), packing=[1, 1], graph=[[0, 1], [1, 0]]
         ),

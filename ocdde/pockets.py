@@ -57,7 +57,7 @@ def cavity_graph(apo, centers):
     Include an empty list for each frame with no cavities.
     """
     atoms, x = apo.heavy()
-    if len(centers) != len(x) or len(atoms) < 4:
+    if len(atoms) < 4:
         raise ValueError("Supply one cavity list per apo frame and at least four atoms")
     residues = np.array([a.res_id - 1 for a in atoms])
     graph = np.zeros((len(apo.sequence),) * 2)
@@ -148,21 +148,29 @@ def probe_response(apo, holos):
 
 def pocket_features(response, packing, graph):
     """Build the two eight-column response blocks and the packing column."""
-    x = finite(response, 3, "response")
     c = finite(packing, 1, "packing")
+    features = mapper_features(response, graph)
+    if len(features) != len(c) or np.any(c <= 0):
+        raise ValueError("Invalid packing for a four-probe receptor")
+    return np.column_stack((features, c / c.mean()))
+
+
+def mapper_features(response, graph):
+    """Build the 16 local and cavity-propagated log response features."""
+    x = finite(response, 3, "response")
     g = finite(graph, 2, "graph")
-    if x.shape != (len(c), 4, 2) or np.any(x < 0) or np.any(c <= 0):
-        raise ValueError("Invalid response or packing for a four-probe receptor")
+    if x.shape[1:] != (4, 2) or np.any(x < 0):
+        raise ValueError("Invalid response for a four-probe receptor")
     if (
-        g.shape != (len(c), len(c))
+        g.shape != (len(x), len(x))
         or np.any(g < 0)
         or not np.allclose(g, g.T)
         or np.any(np.diag(g) != 0)
     ):
         raise ValueError("Expected a symmetric nonnegative cavity graph with zero diagonal")
-    x = x.reshape(len(c), 8)
+    x = x.reshape(len(x), 8)
     z = np.divide(x, x.mean(0), out=np.zeros_like(x), where=x.mean(0) > 0)
-    return np.column_stack((np.log1p(z), np.log1p(g @ z), c / c.mean()))
+    return np.column_stack((np.log1p(z), np.log1p(g @ z)))
 
 
 def fit_pocket(features, labels):
@@ -172,8 +180,8 @@ def fit_pocket(features, labels):
 
     x = finite(features, 2, "features")
     y = finite(labels, 1, "labels")
-    if x.shape != (len(y), 17) or set(y) != {0, 1}:
-        raise ValueError("Expected 17 features and both binary classes")
+    if len(x) != len(y) or x.shape[1] not in (16, 17) or set(y) != {0, 1}:
+        raise ValueError("Expected 16 or 17 features and both binary classes")
     version = tuple(map(int, __version__.split(".")[:2]))
     options = {"C": np.inf} if version >= (1, 8) else {"penalty": None}
     classifier = LogisticRegression(**options, solver="lbfgs", tol=1e-8, max_iter=5000).fit(x, y)
@@ -186,7 +194,9 @@ def pocket_scores(features, coefficients, intercept):
     """Apply supplied slopes to one receptor and normalize scores within it."""
     x = finite(features, 2, "features")
     w = finite(coefficients, 1, "coefficients")
-    if len(w) != 17 or x.shape[1] != 17 or not np.isfinite(float(intercept)):
-        raise ValueError("Expected 17 coefficients, 17 columns and a finite intercept")
+    if len(w) not in (16, 17) or x.shape[1] != len(w) or not np.isfinite(float(intercept)):
+        raise ValueError("Expected 16 or 17 matching coefficients and a finite intercept")
     margin = x @ w + float(intercept)
+    if not np.isfinite(margin).all():
+        raise ValueError("Nonfinite pocket logits")
     return margin - logsumexp(log_expit(margin))

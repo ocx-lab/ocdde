@@ -107,26 +107,31 @@ def _contact(gap: np.ndarray) -> np.ndarray:
     return np.exp(-4 * np.maximum(0.0, gap) ** 2)
 
 
+def _atom_rows(atoms, ligand, length):
+    """Check the receptor and parent ligand without allocating pairwise matrices."""
+    if {a.chain_id for a in atoms} != {"A", "B"}:
+        raise ValueError("Expected protein chain A and ligand chain B")
+    protein = [
+        i
+        for i, a in enumerate(atoms)
+        if a.chain_id == "A" and a.atom_name != "OXT" and a.element.upper() not in ("H", "D")
+    ]
+    residues = np.array([atoms[i].res_id - 1 for i in protein])
+    if set(residues) != set(range(length)):
+        raise ValueError("Protein residue numbering does not match the input sequence")
+    ligand_rows = [i for i, a in enumerate(atoms) if a.chain_id == "B"]
+    if tuple(atoms[i].element.upper() for i in ligand_rows) != ligand.elements:
+        raise ValueError("Sampler ligand heavy-atom order does not match SMILES")
+    return protein, residues, np.array(ligand_rows)[ligand.indices]
+
+
 class _Geometry:
     """Precompute atom correspondences and permitted contacts once per ligand."""
 
     def __init__(self, atoms, ligand: _Ligand, length: int):
         self.atoms = tuple(atoms)
-        if {a.chain_id for a in atoms} != {"A", "B"}:
-            raise ValueError("Expected protein chain A and ligand chain B")
-        self.protein = [
-            i
-            for i, a in enumerate(atoms)
-            if a.chain_id == "A" and a.atom_name != "OXT" and a.element not in ("H", "D")
-        ]
+        self.protein, self.residues, self.ligand = _atom_rows(atoms, ligand, length)
         protein = [atoms[i] for i in self.protein]
-        self.residues = np.array([a.res_id - 1 for a in protein])
-        if set(self.residues) != set(range(length)):
-            raise ValueError("Protein residue numbering does not match the input sequence")
-        ligand_rows = [i for i, a in enumerate(atoms) if a.chain_id == "B"]
-        if tuple(atoms[i].element.upper() for i in ligand_rows) != ligand.elements:
-            raise ValueError("Sampler ligand heavy-atom order does not match SMILES")
-        self.ligand = np.array(ligand_rows)[ligand.indices]
         radii = np.array([_RADII[atoms[i].element.upper()] for i in self.ligand])
         self.radii = radii[:, None] + np.array([_RADII[a.element.upper()] for a in protein])
         donor, acceptor = np.array([_protein_flags(a) for a in protein]).T

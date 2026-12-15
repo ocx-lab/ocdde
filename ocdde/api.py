@@ -5,7 +5,10 @@ from dataclasses import asdict
 from functools import partial
 from inspect import signature
 
+import numpy as np
+
 from . import analysis
+from ._geometry import _parse_ligand
 from .affinity import predict_affinity
 from .dimensions import (
     _pair_shift,
@@ -16,9 +19,9 @@ from .dimensions import (
 from .gfep import cleft_distances, cleft_shift
 from .landscape import _projector, landscape
 from .pockets import PROBES, cavity_graph, probe_response
-from .poses import _sampled_poses, pose_recovery, pose_rmsd
+from .poses import _orders, _sampled_poses, pose_recovery, pose_rmsd
 from .prediction import TASKS, predict
-from .sampling import _frames, _sampler, positive, sample, validate_seed
+from .sampling import _frames, _sampler, coordinates, positive, sample, validate_seed
 from .stability import _compare_contacts, _native_contacts
 from .structure import rna_rmsf, shift_panel
 
@@ -92,9 +95,27 @@ def _poses(
     """Select receptor-aligned poses, optionally comparing aligned references."""
     if mode not in ("multipocket", "altloc"):
         raise ValueError("Choose multipocket or altloc")
+    parsed = _parse_ligand(ligand)
+    if references is not None:
+        references = coordinates(references, preserve_dtype=True)
+        size = len(parsed.elements)
+        parent = parsed.indices
+        # Older callers supplied the complete formulation in SMILES order.
+        if len(parent) != size and references.shape[1] == size:
+            references = references[:, parent]
+        if references.shape[1] != len(parent):
+            raise ValueError("Reference atom count does not match the parent ligand")
+        if permutations is not None:
+            orders = np.asarray(permutations)
+            if len(parent) != size and orders.ndim == 2 and orders.shape[1] == size:
+                full = _orders(size, orders)
+                index = np.full(size, -1)
+                index[parent] = np.arange(len(parent))
+                orders = index[full[:, parent]]
+            permutations = _orders(len(parent), orders)
     spread = ("static", "low") if mode == "multipocket" else "static"
     frames = draw(sequence, ligand=ligand, spread=spread, quality="geometry", stream=True)
-    out = _sampled_poses(frames, len(sequence.strip()), count, seed)
+    out = _sampled_poses(frames, len(sequence.strip()), count, seed, parsed)
     if references is not None:
         rmsd = pose_rmsd(out["ligand_xyz"], references, permutations=permutations)
         out["recovery"] = pose_recovery(rmsd, cutoff=cutoff)

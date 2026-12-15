@@ -5,9 +5,11 @@ from tempfile import TemporaryFile
 import numpy as np
 from rdkit import Chem
 
+from ._geometry import _parse_ligand
 from .poses import _sampled_poses
 from .sampling import _sites
 from .structure import align
+from .validity import _SampleChecks
 
 
 def _placed_ligand(atoms, xyz, smiles):
@@ -79,35 +81,49 @@ def pdb(atoms, xyz, *, ligand=None):
     return "\n".join([*lines, "END", ""])
 
 
-def complexes(frames, length, ligand, count, seed):
-    """Cluster on aligned ligands, keeping full coordinates in temporary storage."""
+class _ComplexStore:
+    """Retain full poses on disk until the representative indices are known."""
+
+    def __init__(self, spool, length, ligand):
+        self.spool = spool
+        self.length = length
+        self.ligand = ligand
+        self.offsets = []
+        self.checks = None
+
+    def record(self, frames):
+        for atoms, xyz, spread in frames:
+            if not self.offsets:
+                self.atoms = atoms
+                self.sites = _sites(atoms, "CA", self.length)
+                self.reference = xyz[self.sites]
+            self.offsets.append(self.spool.tell())
+            np.save(self.spool, xyz, allow_pickle=False)
+            yield atoms, xyz, spread
+
+    def export(self, index, *, validate=False):
+        self.spool.seek(self.offsets[index])
+        xyz = np.load(self.spool, allow_pickle=False)
+        fitted = align(xyz[None, self.sites], self.reference, mobile=xyz[None])[0]
+        molecule = _placed_ligand(self.atoms, fitted, self.ligand)
+        result = dict(
+            index=int(index),
+            pdb=pdb(self.atoms, fitted, ligand=molecule),
+            ligand_sdf=Chem.MolToMolBlock(molecule) + "$$$$\n",
+        )
+        if validate:
+            if self.checks is None:
+                self.checks = _SampleChecks(_parse_ligand(self.ligand), self.atoms, self.length)
+            result["validation"], _ = self.checks.frame(xyz)
+        return result
+
+
+def complexes(frames, length, ligand, count, seed, *, validate=False):
+    """Cluster on aligned ligands and optionally check each exported complex."""
+    if type(validate) is not bool:
+        raise ValueError("validate must be a boolean")
     with TemporaryFile() as spool:
-        offsets = []
-        atoms = reference = sites = None
-
-        def record():
-            nonlocal atoms, reference, sites
-            for topology, xyz, spread in frames:
-                if atoms is None:
-                    atoms = topology
-                    sites = _sites(atoms, "CA", length)
-                    reference = xyz[sites]
-                offsets.append(spool.tell())
-                np.save(spool, xyz, allow_pickle=False)
-                yield topology, xyz, spread
-
-        selected = _sampled_poses(record(), length, count, seed)
-        structures = []
-        for index in selected["indices"]:
-            spool.seek(offsets[index])
-            xyz = np.load(spool, allow_pickle=False)
-            fitted = align(xyz[None, sites], reference, mobile=xyz[None])[0]
-            molecule = _placed_ligand(atoms, fitted, ligand)
-            structures.append(
-                dict(
-                    index=int(index),
-                    pdb=pdb(atoms, fitted, ligand=molecule),
-                    ligand_sdf=Chem.MolToMolBlock(molecule) + "$$$$\n",
-                )
-            )
-    return dict(ligand=ligand, retained=len(offsets), complexes=structures)
+        store = _ComplexStore(spool, length, ligand)
+        selected = _sampled_poses(store.record(frames), length, count, seed, _parse_ligand(ligand))
+        structures = [store.export(i, validate=validate) for i in selected["indices"]]
+    return dict(ligand=ligand, retained=len(store.offsets), complexes=structures)
