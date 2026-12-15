@@ -1,5 +1,7 @@
 # OCDDE
 
+**Technical report** · [OCDDE: An Open Harness for Preclinical Drug Discovery (PDF)](docs/ocdde-technical-report.pdf)
+
 **OCDDE (DDE)** is a task harness for the
 [OpenComplex2 (OC2)](https://github.com/ocx-lab/OpenComplex2) foundation model.
 Give DDE a sequence, ligand SMILES or a set of variants. DDE prepares the
