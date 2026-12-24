@@ -1,6 +1,6 @@
 # OCDDE
 
-**Technical report** · [OCDDE: An Open Harness for Preclinical Drug Discovery (PDF)](docs/ocdde-technical-report.pdf)
+**Technical report** · [OCDDE: An Open Harness for Preclinical Drug Discovery (Zenodo)](https://doi.org/10.5281/zenodo.25534015)
 
 **OCDDE (DDE)** is a task harness for the
 [OpenComplex2 (OC2)](https://github.com/ocx-lab/OpenComplex2) foundation model.
