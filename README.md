@@ -260,6 +260,23 @@ The additional `tests/test_opencomplex2.py` checks run when OpenComplex2 is
 installed. They exercise its public types and call signatures with synthetic
 coordinates. No weights or database downloads are needed.
 
+## Citation
+
+If you use OCDDE in your research, please cite the technical report:
+
+```bibtex
+@misc{the_opencomplex_team_2026_25534015,
+  author       = {{The OpenComplex Team}},
+  title        = {OCDDE: An Open Harness for Preclinical Drug Discovery},
+  month        = dec,
+  year         = 2026,
+  publisher    = {Zenodo},
+  version      = {v0.1},
+  doi          = {10.5281/zenodo.25534015},
+  url          = {https://doi.org/10.5281/zenodo.25534015},
+}
+```
+
 ## License
 
 [Apache-2.0](LICENSE). Copyright 2026 The OpenComplex Team.
